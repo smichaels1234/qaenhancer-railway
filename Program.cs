@@ -117,7 +117,7 @@ builder.Services.AddControllers();
 
 // Add HttpClient for AI Analysis service
 builder.Services.AddHttpClient();
-builder.Services.AddHttpClient<OllamaService>(client => client.Timeout = TimeSpan.FromMinutes(5));
+builder.Services.AddScoped<IAIAnalysisProvider, CopilotAnalysisProvider>();
 builder.Services.AddScoped<TurnstileVerificationService>();
 
 // Register AI Bug Detection Service

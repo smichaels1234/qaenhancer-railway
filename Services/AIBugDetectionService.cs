@@ -5,43 +5,17 @@ namespace backend.Services;
 
 public class AIBugDetectionService
 {
-    private static readonly JsonElement BugResponseFormat = CreateBugResponseFormat();
-
-    private static JsonElement CreateBugResponseFormat()
-    {
-        using var document = JsonDocument.Parse("""
-        {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "title": { "type": "string" },
-              "severity": { "type": "string" },
-              "type": { "type": "string" },
-              "description": { "type": "string", "minLength": 1 },
-              "location": { "type": "string" },
-              "suggestion": { "type": "string" },
-              "codeSnippet": { "type": "string" }
-            },
-            "required": ["description"],
-            "additionalProperties": false
-          }
-        }
-        """);
-        return document.RootElement.Clone();
-    }
-
     private readonly ILogger<AIBugDetectionService> _logger;
-    private readonly OllamaService _ollama;
+    private readonly IAIAnalysisProvider _provider;
     private readonly HttpClient _httpClient;
 
     public AIBugDetectionService(
         ILogger<AIBugDetectionService> logger,
-        OllamaService ollama,
+        IAIAnalysisProvider provider,
         HttpClient httpClient)
     {
         _logger = logger;
-        _ollama = ollama;
+        _provider = provider;
         _httpClient = httpClient;
     }
 
@@ -131,7 +105,7 @@ public class AIBugDetectionService
     {
         var systemPrompt = BuildSystemPrompt(request.AnalysisType ?? "code", request.Language);
         var userPrompt = BuildUserPrompt(content, request);
-        var aiResponse = await _ollama.GenerateAsync(systemPrompt, userPrompt, BugResponseFormat);
+        var aiResponse = await _provider.GenerateAsync(systemPrompt, userPrompt);
         return (ParseAIResponse(aiResponse), null);
     }
 
@@ -214,7 +188,7 @@ Return only the JSON array of detected issues.";
                 return bugs;
             }
 
-            throw new JsonException("Ollama did not return a JSON array.");
+            throw new JsonException("The AI model did not return a JSON array.");
         }
         catch (JsonException ex)
         {

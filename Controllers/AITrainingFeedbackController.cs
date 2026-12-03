@@ -132,9 +132,9 @@ public sealed class AITrainingFeedbackController : ControllerBase
             return BadRequest(new { error = "Provide a valid analysis type, verdict, and correction when required." });
         }
 
-        var model = _configuration["Ollama:Model"];
+        var model = _configuration["Copilot:Model"];
         if (string.IsNullOrWhiteSpace(model) || model.Length > 200)
-            return BadRequest(new { error = "The Ollama model is not configured." });
+            return BadRequest(new { error = "The Copilot model is not configured." });
         var findingJson = JsonSerializer.Serialize(request.Finding);
         if (findingJson.Length > 10000)
             return BadRequest(new { error = "Finding is too long." });
