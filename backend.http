@@ -4,3 +4,10 @@ GET {{backend_HostAddress}}/weatherforecast/
 Accept: application/json
 
 ###
+### Check experimental classifier readiness (organization administrator)
+GET http://localhost:5252/api/ai-training/evaluation/readiness
+Authorization: Bearer {{token}}
+
+### Train and evaluate the experimental classifier (organization administrator)
+POST http://localhost:5252/api/ai-training/evaluation
+Authorization: Bearer {{token}}

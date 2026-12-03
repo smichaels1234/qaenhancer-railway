@@ -28,6 +28,7 @@ public class BugDetectionResponse
 /// </summary>
 public class DetectedBug
 {
+    public string? Title { get; set; }
     public string Severity { get; set; } = string.Empty; // "Critical", "High", "Medium", "Low"
     public string Type { get; set; } = string.Empty; // "Security", "Performance", "Logic", "Syntax", etc.
     public string Description { get; set; } = string.Empty;

@@ -18,12 +18,17 @@ namespace backend.Data
         public DbSet<CustomPlanRequest> CustomPlanRequests { get; set; }
         public DbSet<UserSession> UserSessions { get; set; }
         public DbSet<ApplicationRoi> ApplicationRoi { get; set; }
+        public DbSet<AITrainingConsent> AITrainingConsents { get; set; }
+        public DbSet<AITrainingFeedback> AITrainingFeedback { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
 
             modelBuilder.HasDefaultSchema("qaenhancer");
+
+            modelBuilder.Entity<AITrainingFeedback>()
+                .HasIndex(feedback => feedback.OrganizationId);
 
             modelBuilder.Entity<ApplicationUser>(entity =>
             {

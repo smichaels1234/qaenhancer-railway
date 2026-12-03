@@ -1,25 +1,47 @@
-using Azure;
-using Azure.AI.Inference;
-using Azure.Core;
 using backend.Models;
-using System.Net;
 using System.Text.Json;
 
 namespace backend.Services;
 
 public class AIBugDetectionService
 {
+    private static readonly JsonElement BugResponseFormat = CreateBugResponseFormat();
+
+    private static JsonElement CreateBugResponseFormat()
+    {
+        using var document = JsonDocument.Parse("""
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string" },
+              "severity": { "type": "string" },
+              "type": { "type": "string" },
+              "description": { "type": "string", "minLength": 1 },
+              "location": { "type": "string" },
+              "suggestion": { "type": "string" },
+              "codeSnippet": { "type": "string" }
+            },
+            "required": ["description"],
+            "additionalProperties": false
+          }
+        }
+        """);
+        return document.RootElement.Clone();
+    }
+
     private readonly ILogger<AIBugDetectionService> _logger;
-    private readonly IConfiguration _configuration;
+    private readonly OllamaService _ollama;
     private readonly HttpClient _httpClient;
 
     public AIBugDetectionService(
         ILogger<AIBugDetectionService> logger,
-        IConfiguration configuration,
+        OllamaService ollama,
         HttpClient httpClient)
     {
         _logger = logger;
-        _configuration = configuration;
+        _ollama = ollama;
         _httpClient = httpClient;
     }
 
@@ -50,7 +72,17 @@ public class AIBugDetectionService
                 }
 
                 request.Url = normalizedUrl;
-                contentToAnalyze = await FetchUrlContentAsync(normalizedUrl);
+                var fetchResult = await FetchUrlContentAsync(normalizedUrl);
+                if (fetchResult.Error != null)
+                {
+                    return new BugDetectionResponse
+                    {
+                        Success = false,
+                        Error = fetchResult.Error,
+                        AnalysisTime = DateTime.UtcNow
+                    };
+                }
+                contentToAnalyze = fetchResult.Content!;
             }
             else
             {
@@ -97,65 +129,10 @@ public class AIBugDetectionService
     /// </summary>
     private async Task<(List<DetectedBug> Bugs, string? Error)> DetectBugsWithAI(string content, BugDetectionRequest request)
     {
-        // Option 1: Using GitHub Models (Free to start with GitHub PAT)
-        var endpoint = _configuration["AI:Endpoint"] ?? "https://models.inference.ai.azure.com";
-        var configuredApiKey = _configuration["AI:ApiKey"];
-        var envApiKey = Environment.GetEnvironmentVariable("AI__ApiKey")
-            ?? Environment.GetEnvironmentVariable("GITHUB_TOKEN");
-        var apiKey = !string.IsNullOrWhiteSpace(envApiKey)
-            ? envApiKey
-            : configuredApiKey;
-        apiKey = apiKey?.Trim();
-        var model = _configuration["AI:Model"] ?? "gpt-4.1-mini";
-
-        if (string.IsNullOrWhiteSpace(apiKey))
-        {
-            return (new List<DetectedBug>(),
-                "AI API Key not configured. Set 'AI:ApiKey' in appsettings.Development.json (or appsettings.json) " +
-                "or set AI__ApiKey/GITHUB_TOKEN environment variable.");
-        }
-
-        try
-        {
-            var client = new ChatCompletionsClient(
-                new Uri(endpoint),
-                new AzureKeyCredential(apiKey));
-
-            var systemPrompt = BuildSystemPrompt(request.AnalysisType ?? "code", request.Language);
-            var userPrompt = BuildUserPrompt(content, request);
-
-            var chatRequest = new ChatCompletionsOptions
-            {
-                Messages =
-                {
-                    new ChatRequestSystemMessage(systemPrompt),
-                    new ChatRequestUserMessage(userPrompt)
-                },
-                Model = model,
-                Temperature = 0.3f,
-                MaxTokens = 2000
-            };
-
-            var response = await client.CompleteAsync(chatRequest);
-            var aiResponse = response.Value.Content;
-
-            // Parse AI response to extract bugs
-            return (ParseAIResponse(aiResponse), null);
-        }
-        catch (RequestFailedException ex) when (ex.Status == 401)
-        {
-            _logger.LogError(ex, "GitHub API authentication failed. Token may be invalid or expired.");
-            return (new List<DetectedBug>(),
-                "GitHub API authentication failed. Please update your GitHub Personal Access Token in appsettings.json. " +
-                "To create a new token: Go to GitHub Settings → Developer settings → Personal access tokens → Generate new token. " +
-                "The token needs 'public_repo' scope for GitHub Models API.");
-        }
-        catch (RequestFailedException ex)
-        {
-            _logger.LogError(ex, "GitHub API request failed with status {Status}", ex.Status);
-            return (new List<DetectedBug>(),
-                $"GitHub API request failed: {ex.Message} (Status: {ex.Status})");
-        }
+        var systemPrompt = BuildSystemPrompt(request.AnalysisType ?? "code", request.Language);
+        var userPrompt = BuildUserPrompt(content, request);
+        var aiResponse = await _ollama.GenerateAsync(systemPrompt, userPrompt, BugResponseFormat);
+        return (ParseAIResponse(aiResponse), null);
     }
 
     /// <summary>
@@ -170,16 +147,18 @@ Your task is to analyze {analysisType} and identify potential bugs, security vul
 performance issues, and code quality problems.
 
 For each issue found, provide:
-1. Severity (Critical/High/Medium/Low)
-2. Type (Security/Performance/Logic/Syntax/BestPractice/Accessibility)
-3. Description of the issue
-4. Location (line number or section)
-5. Suggestion for fixing it
-6. A brief code snippet showing the problem (if applicable)
+1. A specific, actionable title
+2. Severity (Critical/High/Medium/Low)
+3. Type (Security/Performance/Logic/Syntax/BestPractice/Accessibility/SEO)
+4. Description of the issue
+5. Location (line number or section)
+6. Suggestion for fixing it
+7. A brief code snippet showing the problem (if applicable)
 
 Return your response as a JSON array with the following structure:
 [
   {{
+    ""title"": ""Unsafe database query"",
     ""severity"": ""High"",
     ""type"": ""Security"",
     ""description"": ""SQL injection vulnerability detected"",
@@ -230,69 +209,56 @@ Return only the JSON array of detected issues.";
                     PropertyNameCaseInsensitive = true
                 });
 
-                return bugs ?? new List<DetectedBug>();
+                if (bugs == null || bugs.Any(bug => bug == null || string.IsNullOrWhiteSpace(bug.Description)))
+                    throw new JsonException("The response contains an invalid finding.");
+                return bugs;
             }
 
-            // If no JSON array found, create a single bug with the AI's response
-            return new List<DetectedBug>
-            {
-                new DetectedBug
-                {
-                    Severity = "Medium",
-                    Type = "Analysis",
-                    Description = aiResponse,
-                    Location = "General",
-                    Suggestion = "Review the analysis provided"
-                }
-            };
+            throw new JsonException("Ollama did not return a JSON array.");
         }
-        catch (Exception ex)
+        catch (JsonException ex)
         {
             _logger.LogError(ex, "Error parsing AI response");
-            return new List<DetectedBug>
-            {
-                new DetectedBug
-                {
-                    Severity = "Low",
-                    Type = "Info",
-                    Description = "AI analysis completed but response format was unexpected",
-                    Location = "General",
-                    Suggestion = aiResponse.Length > 200 ? aiResponse.Substring(0, 200) + "..." : aiResponse
-                }
-            };
+            throw new InvalidOperationException("The AI model returned an invalid response. Please retry.", ex);
         }
     }
 
     /// <summary>
     /// Fetches content from a URL for analysis
     /// </summary>
-    private async Task<string> FetchUrlContentAsync(string url)
+    private async Task<(string? Content, string? Error)> FetchUrlContentAsync(string url)
     {
         try
         {
             // Many sites block requests that don't resemble a browser.
-            var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
             request.Headers.Accept.ParseAdd("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
             request.Headers.AcceptLanguage.ParseAdd("en-US,en;q=0.9");
 
             using var response = await _httpClient.SendAsync(request);
-            var content = await response.Content.ReadAsStringAsync();
-
-            if (response.IsSuccessStatusCode)
+            if (!response.IsSuccessStatusCode)
             {
-                return TruncateContent(content);
+                var status = (int)response.StatusCode;
+                _logger.LogWarning("URL fetch returned HTTP {StatusCode}", status);
+                var error = status == 404
+                    ? "The page returned HTTP 404 (Not Found). Check the URL and try again."
+                    : $"The page returned HTTP {status} and could not be analyzed.";
+                return (null, error);
             }
 
-            _logger.LogWarning("URL fetch returned {StatusCode} for {Url}", (int)response.StatusCode, url);
-            return BuildBlockedContentPlaceholder(url, response.StatusCode, content);
+            var content = await response.Content.ReadAsStringAsync();
+            return (TruncateContent(content), null);
         }
-        catch (Exception ex)
+        catch (HttpRequestException ex)
         {
             _logger.LogWarning(ex, "Failed to fetch URL content for {Url}", url);
-
-            // Return a placeholder instead of throwing so analysis can continue and report actionable guidance.
-            return BuildBlockedContentPlaceholder(url, null, ex.Message);
+            return (null, "Could not connect to the page. Check the URL, network connection, proxy and TLS settings, then try again.");
+        }
+        catch (OperationCanceledException ex)
+        {
+            _logger.LogWarning(ex, "Timed out fetching URL content for {Url}", url);
+            return (null, "The page request timed out. Check the network connection and try again.");
         }
     }
 
@@ -305,30 +271,6 @@ Return only the JSON array of detected issues.";
         }
 
         return content.Substring(0, maxLength) + "\n\n[Content truncated...]";
-    }
-
-    private static string BuildBlockedContentPlaceholder(string url, HttpStatusCode? statusCode, string details)
-    {
-        var statusText = statusCode.HasValue
-            ? $"{(int)statusCode.Value} ({statusCode.Value})"
-            : "Unknown";
-
-        var detailSnippet = string.IsNullOrWhiteSpace(details)
-            ? "No response body available."
-            : TruncateContent(details);
-
-        return $@"[URL_FETCH_UNAVAILABLE]
-Target URL: {url}
-HTTP status: {statusText}
-
-The target page could not be fetched by the backend service. This usually happens due to bot protection,
-login requirements, geo restrictions, or anti-automation rules.
-
-Response details:
-{detailSnippet}
-
-Please report this as an accessibility/observability finding and suggest testing the URL manually in a browser
-or providing authenticated HTML content for analysis.";
     }
 
     private static string? NormalizeUrl(string url)

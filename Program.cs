@@ -117,11 +117,13 @@ builder.Services.AddControllers();
 
 // Add HttpClient for AI Analysis service
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient<OllamaService>(client => client.Timeout = TimeSpan.FromMinutes(5));
 builder.Services.AddScoped<TurnstileVerificationService>();
 
 // Register AI Bug Detection Service
 builder.Services.AddScoped<AIBugDetectionService>();
 builder.Services.AddScoped<PlanEntitlementService>();
+builder.Services.AddScoped<IFeedbackEvaluationService, FeedbackEvaluationService>();
 
 // Add health checks for the database
 builder.Services.AddHealthChecks()
